@@ -49,3 +49,12 @@ requests~=2.32.0
 # GitHub API — required by community.general GitHub modules
 # (github_repo, github_release, github_webhook, etc.)
 PyGithub~=2.0
+# --- Proxmox integration -------------------------------------------------------
+# Required by the community.proxmox collection (proxmox, proxmox_vm_info
+# modules and the dynamic inventory plugin). These modules are API clients
+# that run on the CONTROLLER and talk to the PVE API over HTTPS, so this
+# dependency belongs here, not on the PVE hosts. Retiring the host-side
+# /opt/proxmoxer-venv workaround in homelab-ansible. Version floor 2.3.0
+# is set by community.proxmox 2.x. (requests is already listed above —
+# proxmoxer needs it too.)
+proxmoxer~=2.3.0
