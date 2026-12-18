@@ -895,37 +895,64 @@ RUN BW_API_JSON=/tmp/bw-releases.json BW_RESOLVER=/tmp/bw-resolve.py BW_ENV=/tmp
 # Bitwarden CLI concurrency wrapper (bw -> bw.real)
 # /usr/local/bin/bw is a first-party flock(1) wrapper; the real binary the
 # resolver block above installed lives at /usr/local/bin/bw.real. Every
-# invocation takes an exclusive per-uid lock before exec'ing the real
-# binary because bw's lowdb data.json has no reliable inter-process
-# locking: concurrent invocations collide ("Malformed JSON ... Unterminated"
-# on a torn read), and bw's recovery path purges auth state to bootstrap —
+# invocation takes an exclusive lock before exec'ing the real binary
+# because bw's lowdb data.json has no reliable inter-process locking:
+# concurrent invocations collide ("Malformed JSON ... Unterminated" on a
+# torn read), and bw's recovery path purges auth state to bootstrap —
 # every later command then reports "Vault locked", masquerading as a
 # session problem. Upstream: bitwarden/clients#2735 (open since Sep 2021;
 # reproduced on 2026.11.1 even after PM-45308's partial synchronous-lock
 # work shipped in 2026.11.0). Real-world trigger here: the
 # community.general.bitwarden Ansible lookup spawns one bw subprocess per
-# lookup (~400 per playbook run, overlapping waves). `bw serve` bypasses
-# the lock (a long-lived daemon would hold the mutex forever);
-# /usr/local/bin/bw.real is the unwrapped escape hatch. dependencies/bw
-# carries the full rationale. First-party script class (no version ARG, no
-# .env.example mirror), same as ps_git_prompt.ps1 and the bw-login helpers.
-# Validation fails the build closed: bash -n, shebang grep, flock(1)
-# present, wrapper output identical to bw.real, and a 6-way concurrent
-# burst through the wrapper that must all return the same version string —
-# proving serialization end-to-end inside the image.
+# lookup (~400 per playbook run, overlapping waves).
+#
+# Wrapper mechanics (full rationale in dependencies/bw):
+#   - lock lives in a private owner-checked dir — ${XDG_RUNTIME_DIR:-$HOME/
+#     .cache}/bw, mode 0700 — not /tmp: predictable /tmp paths let another
+#     local UID precreate or symlink the lock file (local DoS).
+#   - `bw serve` bypasses the lock, detected as the first non-option
+#     argument after global options (`--nointeraction serve` counts) — a
+#     long-lived daemon would hold the mutex forever.
+#   - encode/create/edit with piped stdin drain stdin BEFORE taking the
+#     lock and replay it after — a lock holder waiting for pipe EOF from
+#     an upstream bw stage queued on the same lock would deadlock
+#     (`... | bw encode | bw create ...`).
+#   - /usr/local/bin/bw.real is the unwrapped escape hatch.
+# First-party script class (no version ARG, no .env.example mirror), same
+# as ps_git_prompt.ps1 and the bw-login helpers.
+# Validation fails the build closed: bash -n, shebang grep, flock(1) and
+# timeout(1) present, wrapper output identical to bw.real, a live
+# exclusion proof (a wrapped call must TIME OUT while a background holder
+# owns the lock — proving mutual exclusion, not just output identity),
+# and a 6-way concurrent burst that must all return the same version. The
+# RUN opens with `set -e` so the `;`-separated holder-launch statement
+# cannot swallow a failure of the checks that follow it.
 # -----------------------------------------------------------------------------
 COPY dependencies/bw /tmp/bw-wrapper/
-RUN install -m 755 /tmp/bw-wrapper/bw /usr/local/bin/bw \
+RUN set -e \
+    && install -m 755 /tmp/bw-wrapper/bw /usr/local/bin/bw \
     && rm -rf /tmp/bw-wrapper \
     && bash -n /usr/local/bin/bw \
     && grep -q '^#!/usr/bin/env bash' /usr/local/bin/bw \
     && command -v flock \
+    && command -v timeout \
     && BW_VIA_WRAPPER=$(BW_NOINTERACTION=true bw --version) \
     && BW_VIA_REAL=$(BW_NOINTERACTION=true bw.real --version) \
     && if [ "${BW_VIA_WRAPPER}" != "${BW_VIA_REAL}" ]; then \
         echo "BW_WRAPPER_MISMATCH: wrapper printed [${BW_VIA_WRAPPER}], bw.real printed [${BW_VIA_REAL}]"; \
         exit 1; \
     fi \
+    && BW_LOCK_DIR="${XDG_RUNTIME_DIR:-${HOME}/.cache}/bw" \
+    && mkdir -p -m 700 "${BW_LOCK_DIR}" \
+    && { flock "${BW_LOCK_DIR}/lock" sleep 12 & } ; \
+    BW_HOLDER=$! \
+    && sleep 1 \
+    && if timeout 6 bw --version > /dev/null 2>&1; then \
+        echo "BW_WRAPPER_EXCLUSION_FAILED: wrapped call completed while another process held the lock — serialization is broken"; \
+        kill "${BW_HOLDER}" 2>/dev/null || true; \
+        exit 1; \
+    fi \
+    && wait "${BW_HOLDER}" \
     && for i in 1 2 3 4 5 6; do BW_NOINTERACTION=true bw --version > "/tmp/bw-burst.$i" 2>&1 & done \
     && wait \
     && BW_BURST_OK=0 \
@@ -937,7 +964,7 @@ RUN install -m 755 /tmp/bw-wrapper/bw /usr/local/bin/bw \
         exit 1; \
     fi \
     && rm -f /tmp/bw-burst.* \
-    && echo "bw concurrency wrapper installed: bw -> $(readlink -f /usr/local/bin/bw.real) (${BW_VIA_REAL})"
+    && echo "bw concurrency wrapper installed: bw -> $(readlink -f /usr/local/bin/bw.real) (${BW_VIA_REAL}); lock ${BW_LOCK_DIR}/lock; exclusion + burst gates passed"
 
 # -----------------------------------------------------------------------------
 # Bitwarden login helpers (bw-login)
