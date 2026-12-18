@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# bw — Bitwarden CLI concurrency wrapper.
+#
+# The real binary this fronts lives at /usr/local/bin/bw.real. This wrapper
+# exists because bw stores all account state in one lowdb JSON file
+# (~/.config/Bitwarden CLI/data.json) with no reliable inter-process
+# locking. When bw processes overlap, a reader can catch data.json
+# mid-write and fail with:
+#
+#     Error creating lowdb storage adapter, "Malformed JSON in file:
+#     .../data.json — Unterminated"
+#
+# …and bw's recovery path then purges auth state back to a fresh
+# bootstrap profile (the prior file is renamed data.json.bak). Every
+# subsequent command reports "Vault locked" / "You are not logged in." —
+# which looks like a session problem but is file corruption.
+#
+# Upstream tracking: https://github.com/bitwarden/clients/issues/2735
+# (open since Sep 2021; reproduced on 2026.11.1 even after the PM-45308
+# synchronous-lock work shipped in 2026.11.0). The failure is
+# timing-dependent: bursts that avoid a background sync write succeed,
+# which is why it presents as intermittent ("worked last week").
+#
+# HOW IT WORKS
+#   Every invocation takes an exclusive flock(1) on a per-uid lock file,
+#   then exec's the real binary. The lock is an open file description on
+#   fd 9 — exec hands it to the child and the kernel releases it at
+#   process exit, so no unlocking logic is needed. Readers are serialized
+#   too: bw writes data.json even on nominally read-only commands
+#   (lastSync refresh, its own data.json.lock bookkeeping), so locking
+#   only writers would not close the race.
+#
+# ESCAPE HATCHES
+#   - /usr/local/bin/bw.real — the unwrapped binary, for debugging or if
+#     this wrapper ever misbehaves. Concurrent bw.real + bw use re-exposes
+#     the race; pick one.
+#   - `bw serve` bypasses the lock: serve is a long-lived daemon that
+#     would hold the mutex forever and deadlock every other invocation.
+#     Mixing `bw serve` with concurrent CLI calls re-exposes the upstream
+#     race — do not combine them against one data directory.
+set -euo pipefail
+
+REAL=/usr/local/bin/bw.real
+
+if [ ! -x "${REAL}" ]; then
+    echo "bw: error: real binary ${REAL} missing — this wrapper fronts it; reinstall the image bw layer" >&2
+    exit 127
+fi
+
+if [ "${1:-}" = "serve" ]; then
+    echo "bw: note: 'serve' runs without the concurrency lock (long-lived daemon would hold it forever); do not mix with concurrent bw CLI calls" >&2
+    exec "${REAL}" "$@"
+fi
+
+if ! command -v flock >/dev/null 2>&1; then
+    echo "bw: warning: flock(1) not found — running UNSERIALIZED; concurrent invocations can corrupt vault state (bitwarden/clients#2735)" >&2
+    exec "${REAL}" "$@"
+fi
+
+# Lock lives in /tmp keyed by uid: same user = same data directory = the
+# mutual-exclusion scope. Failing to open it is fatal and loud rather than
+# silent-and-unlocked.
+exec 9>"/tmp/bw.lock.$(id -u)"
+flock 9
+exec "${REAL}" "$@"

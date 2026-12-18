@@ -105,7 +105,21 @@ Or use environment variables in `devcontainer.json`:
 ]
 ```
 
-**Bitwarden CLI** — run `bw login` interactively inside the container after it starts. Unlock the vault with `bw unlock` and export the session key it prints (`export BW_SESSION=...`) into your shell — vault-reading commands require it. `bw status` reports the current authentication state. The image ships a helper that does all three steps in one: bash users run `eval "$(bw-login)"`, PowerShell users dot-source the script with `. /usr/local/share/powershell/bw-login.ps1` — each logs in if needed, unlocks, and sets `BW_SESSION` in the current shell. Accounts using a FIDO2-only second factor cannot use password-based `bw login` (the CLI has no WebAuthn support) — use `bw login --apikey` instead: it prompts for the personal API key's client_id/client_secret, or reads `BW_CLIENTID`/`BW_CLIENTSECRET` from your shell environment at runtime, then `bw unlock` for the session — no 2FA change needed.
+### Bitwarden CLI
+
+**Quick start — bash:**
+```bash
+eval "$(bw-login)"
+```
+The `eval` is required, not stylistic: `bw-login` is a child process and cannot export into your shell, so it prints `export BW_SESSION='<key>'` for `eval` to execute. Running plain `bw-login` logs you in but leaves the session key unset in that shell. PowerShell users dot-source the equivalent script instead: `. /usr/local/share/powershell/bw-login.ps1`.
+
+The helper checks `bw status` and, when needed, runs `bw login` interactively (email, master password, and an emailed one-time code — a fresh container counts as a new device, so expect the OTP after every container recreate), unlocks the vault, and sets `BW_SESSION` in the current shell. The manual equivalent is `bw login` → `bw unlock` → paste the `export BW_SESSION=...` line it prints. Vault-reading commands require `BW_SESSION`; `bw status` reports the current authentication state.
+
+`BW_SESSION` is per-shell — each new terminal needs it re-set (`eval "$(bw-login)"` again if locked). It dies with the shell; nothing persists it to disk.
+
+**Concurrent use is serialized on purpose.** The image fronts `bw` with a first-party wrapper (`/usr/local/bin/bw`, real binary at `/usr/local/bin/bw.real`) that takes an exclusive lock around every invocation. Upstream, bw keeps all account state in one JSON file with no reliable inter-process locking ([bitwarden/clients#2735](https://github.com/bitwarden/clients/issues/2735)); overlapping processes corrupt it, and the failure surfaces as "Vault locked" / "You are not logged in." *immediately after a successful login* — it looks like a session problem but is file corruption. The Ansible `community.general.bitwarden` lookup triggers this reliably (~400 concurrent `bw` subprocesses per playbook run). Escape hatches: `/usr/local/bin/bw.real` is the unwrapped binary; `bw serve` intentionally bypasses the lock (a long-lived daemon would hold it forever) — don't combine `serve` with concurrent CLI calls.
+
+Accounts using a FIDO2-only second factor cannot use password-based `bw login` (the CLI has no WebAuthn support) — use `bw login --apikey` instead: it prompts for the personal API key's client_id/client_secret, or reads `BW_CLIENTID`/`BW_CLIENTSECRET` from your shell environment at runtime, then `bw unlock` for the session — no 2FA change needed.
 
 **WARNING:** Never place `BW_CLIENTID`, `BW_CLIENTSECRET`, or `BW_PASSWORD` in image `ENV` or in `devcontainer.json` `containerEnv`/`remoteEnv`. Any secret in `devcontainer.json` leaks via the repository itself, and `containerEnv` values also leak via `docker inspect`. Authenticate interactively, or set the session key in your shell at runtime.
 
