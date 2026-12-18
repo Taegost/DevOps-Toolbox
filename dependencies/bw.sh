@@ -22,10 +22,12 @@
 # which is why it presents as intermittent ("worked last week").
 #
 # HOW IT WORKS
-#   1. Subcommand detection: the first non-option argument (skipping the
-#      value of a preceding --session) identifies the subcommand, so
-#      global options in front of it (`bw --nointeraction serve`) cannot
-#      hide it from the checks below.
+#   1. Argument scan: the whole argv is scanned (options may appear
+#      anywhere; the values of value-taking options are skipped), so
+#      global options in front of the subcommand (`bw --nointeraction
+#      serve`) cannot hide it from the checks below. The scan also
+#      collects the positionals after the subcommand, which section 3's
+#      drain decision needs.
 #   2. `serve` bypass: serve is a long-lived daemon that would hold the
 #      lock forever and deadlock every other invocation — it runs
 #      unwrapped (with a note). Mixing serve with concurrent CLI calls
