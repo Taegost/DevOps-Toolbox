@@ -907,16 +907,22 @@ RUN BW_API_JSON=/tmp/bw-releases.json BW_RESOLVER=/tmp/bw-resolve.py BW_ENV=/tmp
 # lookup (~400 per playbook run, overlapping waves).
 #
 # Wrapper mechanics (full rationale in dependencies/bw.sh):
-#   - lock lives in a private owner-checked dir — ${XDG_RUNTIME_DIR:-$HOME/
-#     .cache}/bw, mode 0700 — not /tmp: predictable /tmp paths let another
-#     local UID precreate or symlink the lock file (local DoS).
+#   - lock lives in a private owner-checked dir — $HOME/.cache/bw, mode
+#     0700, a FIXED location so all callers of one uid+HOME share one
+#     lock file (an XDG_RUNTIME_DIR preference would split systemd
+#     sessions from cron against the same vault) — not /tmp: predictable
+#     /tmp paths let another local UID precreate or symlink the lock
+#     file (local DoS).
 #   - `bw serve` bypasses the lock, detected as the first non-option
 #     argument after global options (`--nointeraction serve` counts) — a
 #     long-lived daemon would hold the mutex forever.
-#   - encode/create/edit with piped stdin drain stdin BEFORE taking the
-#     lock and replay it after — a lock holder waiting for pipe EOF from
-#     an upstream bw stage queued on the same lock would deadlock
-#     (`... | bw encode | bw create ...`).
+#   - invocations bw will read stdin from (encode always; create/edit
+#     without a payload positional; never `create attachment`) drain
+#     stdin BEFORE taking the lock and replay it after — a lock holder
+#     waiting for pipe EOF from an upstream bw stage queued on the same
+#     lock would deadlock (`... | bw encode | bw create ...`), while a
+#     blind drain would steal input from read loops and hang attachment
+#     on open pipes.
 #   - /usr/local/bin/bw.real is the unwrapped escape hatch.
 # First-party script class (no version ARG, no .env.example mirror), same
 # as ps_git_prompt.ps1 and the bw-login helpers.
@@ -942,7 +948,7 @@ RUN set -e \
         echo "BW_WRAPPER_MISMATCH: wrapper printed [${BW_VIA_WRAPPER}], bw.real printed [${BW_VIA_REAL}]"; \
         exit 1; \
     fi \
-    && BW_LOCK_DIR="${XDG_RUNTIME_DIR:-${HOME}/.cache}/bw" \
+    && BW_LOCK_DIR="${HOME}/.cache/bw" \
     && mkdir -p -m 700 "${BW_LOCK_DIR}" \
     && { flock "${BW_LOCK_DIR}/lock" sleep 12 & } ; \
     BW_HOLDER=$! \
