@@ -906,7 +906,7 @@ RUN BW_API_JSON=/tmp/bw-releases.json BW_RESOLVER=/tmp/bw-resolve.py BW_ENV=/tmp
 # community.general.bitwarden Ansible lookup spawns one bw subprocess per
 # lookup (~400 per playbook run, overlapping waves).
 #
-# Wrapper mechanics (full rationale in dependencies/bw):
+# Wrapper mechanics (full rationale in dependencies/bw.sh):
 #   - lock lives in a private owner-checked dir — ${XDG_RUNTIME_DIR:-$HOME/
 #     .cache}/bw, mode 0700 — not /tmp: predictable /tmp paths let another
 #     local UID precreate or symlink the lock file (local DoS).
@@ -928,9 +928,9 @@ RUN BW_API_JSON=/tmp/bw-releases.json BW_RESOLVER=/tmp/bw-resolve.py BW_ENV=/tmp
 # RUN opens with `set -e` so the `;`-separated holder-launch statement
 # cannot swallow a failure of the checks that follow it.
 # -----------------------------------------------------------------------------
-COPY dependencies/bw /tmp/bw-wrapper/
+COPY dependencies/bw.sh /tmp/bw-wrapper/
 RUN set -e \
-    && install -m 755 /tmp/bw-wrapper/bw /usr/local/bin/bw \
+    && install -m 755 /tmp/bw-wrapper/bw.sh /usr/local/bin/bw \
     && rm -rf /tmp/bw-wrapper \
     && bash -n /usr/local/bin/bw \
     && grep -q '^#!/usr/bin/env bash' /usr/local/bin/bw \

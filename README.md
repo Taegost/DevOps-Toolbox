@@ -105,7 +105,9 @@ Or use environment variables in `devcontainer.json`:
 ]
 ```
 
-### Bitwarden CLI
+---
+
+## Bitwarden CLI
 
 **Quick start — bash:**
 ```bash

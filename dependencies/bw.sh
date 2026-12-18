@@ -103,11 +103,14 @@ case "${subcommand}" in
 esac
 
 # --- 4. private, owner-checked lock directory ---
-lock_dir="${XDG_RUNTIME_DIR:-${HOME}/.cache}/bw"
-if [ -z "${HOME:-}" ] && [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+# Guard before the assignment: when XDG_RUNTIME_DIR is unset, ${HOME} in
+# the default below is evaluated, and set -u aborts the script right
+# there ("HOME: unbound variable") — the guard must come first to fire.
+if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -z "${HOME:-}" ]; then
     echo "bw: error: neither XDG_RUNTIME_DIR nor HOME is set — refusing to guess a lock location (bw.real still works unwrapped)" >&2
     exit 1
 fi
+lock_dir="${XDG_RUNTIME_DIR:-${HOME}/.cache}/bw"
 mkdir -p -m 700 "${lock_dir}"
 lock_mode=$(stat -c %a "${lock_dir}")
 if [ "$(stat -c %u "${lock_dir}")" != "$(id -u)" ] || [ "$(( (8#${lock_mode}) & 8#77 ))" -ne 0 ]; then
